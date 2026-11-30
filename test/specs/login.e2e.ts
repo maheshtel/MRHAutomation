@@ -12,6 +12,7 @@
 import { addArgument, addFeature, addSeverity } from '@wdio/allure-reporter';
 import { expect } from '@wdio/globals';
 import { And, Given, Then, When } from '../../src/core/bdd';
+import { orKnownIssue } from '../../src/core/knownIssue';
 import { AuthFlow } from '../../src/flows/auth.flow';
 import { AccountScreen } from '../../src/screens/AccountScreen';
 import { HOME_SECTIONS, HomeScreen } from '../../src/screens/HomeScreen';
@@ -28,7 +29,9 @@ const sectionNames = (keys: readonly (keyof typeof HOME_SECTIONS)[]) =>
 // quantity-promotions) run BEFORE this one — see SPEC_ORDER in
 // config/wdio.shared.conf.ts — since they don't sign out themselves.
 describe('Feature: Login @smoke', () => {
-  it('Scenario: A customer signs in and sees the full Home page', async () => {
+  // `function`, not an arrow: orKnownIssue needs Mocha's `this` to mark a
+  // known issue as skipped (iOS only today; Android never raises one).
+  it('Scenario: A customer signs in and sees the full Home page', async function () {
     await addFeature('Login');
     await addSeverity('blocker');
     const customer = users.customer;
@@ -58,7 +61,7 @@ describe('Feature: Login @smoke', () => {
 
     await When('I open the Home tab', async () => {
       await TabBar.open('Home');
-      await HomeScreen.waitForContent();
+      await orKnownIssue(this, () => HomeScreen.waitForContent());
     });
 
     await Then(

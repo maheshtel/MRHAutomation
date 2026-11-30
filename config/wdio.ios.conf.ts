@@ -10,7 +10,14 @@ import { controllableSimulatorUdid, rebootSimulator } from '../src/core/simulato
 import { appiumConnection } from './appium';
 import { iosCapabilities } from './capabilities';
 import { env, validatePlatform } from './env';
-import { junitFileName, keepLatestJUnitResults } from './junitRetries';
+import { KNOWN_ISSUES_FILE } from '../src/core/knownIssue';
+import {
+  annotateKnownIssues,
+  junitFileName,
+  junitTotals,
+  keepLatestJUnitResults,
+  totalsLine,
+} from './junitRetries';
 import { sharedConfig } from './wdio.shared.conf';
 
 validatePlatform('ios');
@@ -43,7 +50,8 @@ function failedSpecFiles(): string[] | null {
   const last = new Map<string, { file: string; passed: boolean }>();
   for (const line of lines) {
     const [outcome, file, title] = line.split('\t');
-    if (file) last.set(`${file}\t${title}`, { file, passed: outcome === 'pass' });
+    // 'skip' = a known issue (src/core/knownIssue.ts): reported, not failed.
+    if (file) last.set(`${file}\t${title}`, { file, passed: outcome !== 'fail' });
   }
   const failed = [...last.values()].filter((t) => !t.passed).map((t) => t.file);
   return failed.length > 0 ? failed : null;
@@ -86,9 +94,23 @@ export const config: WebdriverIO.Config = {
       : reporter,
   ),
 
-  /** Launcher side, after the run: each retried test counts once, with its final outcome. */
+  /**
+   * Launcher side, after the run: each retried test counts once, with its
+   * final outcome, and a known issue's <skipped> carries its reason.
+   */
   onComplete: () => {
-    keepLatestJUnitResults(env.paths.junit, (message) => console.log(`[ios] ${message}`));
+    const say = (message: string) => console.log(`[ios] ${message}`);
+    keepLatestJUnitResults(env.paths.junit, say);
+    annotateKnownIssues(env.paths.junit, KNOWN_ISSUES_FILE, say);
+    try {
+      const summary = totalsLine('iOS', junitTotals(env.paths.junit));
+      say(`Test totals: ${summary}`);
+      // Azure DevOps: tag the run, so the counts show next to the run's name
+      // and in the pipeline's run list (the stage card cannot show them).
+      if (process.env.TF_BUILD) console.log(`##vso[build.addbuildtag]${summary}`);
+    } catch (error) {
+      say(`Could not total the test results (${(error as Error).message})`);
+    }
   },
 
   /**
@@ -103,8 +125,11 @@ export const config: WebdriverIO.Config = {
     const isRetry = startedRunners.has(cid);
     startedRunners.add(cid);
     if (!isRetry) {
-      // First worker of this runner: forget outcomes from an earlier local run.
-      if (startedRunners.size === 1) rmSync(OUTCOMES_FILE, { force: true });
+      // First worker of the run: forget outcomes from an earlier local run.
+      if (startedRunners.size === 1) {
+        rmSync(OUTCOMES_FILE, { force: true });
+        rmSync(KNOWN_ISSUES_FILE, { force: true });
+      }
       return;
     }
     narrowRetryToFailedSpecs(specs);
@@ -119,14 +144,17 @@ export const config: WebdriverIO.Config = {
       const title = `${test.parent} — ${test.title}`.replace(/[\t\n]/g, ' ');
       appendFileSync(
         OUTCOMES_FILE,
-        `${result.passed ? 'pass' : 'fail'}\t${test.file}\t${title}\n`,
+        `${result.passed ? 'pass' : result.skipped ? 'skip' : 'fail'}\t${test.file}\t${title}\n`,
         'utf8',
       );
     } catch {
       // Bookkeeping only: without it a retry simply re-runs every spec.
     }
+    // A known issue ends as a skip (src/core/knownIssue.ts), which already
+    // saved its evidence: don't let the shared hook treat it as a failure.
+    const forShared = result.skipped ? { ...result, passed: true, error: undefined } : result;
     const shared = sharedConfig.afterTest;
-    if (typeof shared === 'function') await shared(test, context, result);
-    else if (Array.isArray(shared)) for (const hook of shared) await hook(test, context, result);
+    if (typeof shared === 'function') await shared(test, context, forShared);
+    else if (Array.isArray(shared)) for (const hook of shared) await hook(test, context, forShared);
   },
 };

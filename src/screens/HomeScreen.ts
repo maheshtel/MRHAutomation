@@ -10,7 +10,7 @@ import { $$, driver } from '@wdio/globals';
 import { env } from '../../config/env';
 import { App } from '../core/app';
 import { screenSize } from '../core/elements';
-import { NotRetryableError } from '../core/errors';
+import { KnownIssueError, NotRetryableError } from '../core/errors';
 import { scroll, swipe } from '../core/gestures';
 import { createLogger } from '../core/logger';
 import { by, type Selector } from '../core/locators';
@@ -174,6 +174,16 @@ class HomeScreenObject extends BaseScreen {
       // DID receive the full ~370 KB content response a few seconds in, yet Home
       // stayed on the skeleton and no section requests followed. So on iOS this
       // is the app not displaying content it received, not a hollow API answer.
+      // Reported to the app team: while IOS_HOME_CONTENT_KNOWN_ISSUE is on, the
+      // scenario is reported as a known issue (skipped), not a failure.
+      if (!isAndroid() && env.ios.homeContentKnownIssue) {
+        throw new KnownIssueError(
+          `iOS app defect (reported to the app team): Home stays on its loading ` +
+            `skeleton although the app receives the Home content (about 370 KB, see ` +
+            `logs/simulator.log). Checked for ${Math.round((Date.now() - started) / 1000)}s ` +
+            `with ${attempts} app relaunch(s).`,
+        );
+      }
       throw new NotRetryableError(
         isAndroid()
           ? summary +

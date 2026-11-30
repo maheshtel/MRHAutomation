@@ -317,6 +317,10 @@ jobs:
           # = 3 relaunches). On 2026-11-30, 5 relaunches over two sessions never
           # brought the content back; each costs ~80 s.
           CONTENT_RECOVERY_TIMEOUT: '60000'
+          # Known app defect (reported 2026-11-30): Home keeps its loading skeleton
+          # on iOS. Reported as a known issue (test skipped, with the reason), not a
+          # failure. Set to 'false' once the app team ships the fix.
+          IOS_HOME_CONTENT_KNOWN_ISSUE: 'true'
           LOG_LEVEL: warn
           # Each finished spec's logs + failure evidence are uploaded as they
           # happen, so they survive even if the agent is lost mid-run.

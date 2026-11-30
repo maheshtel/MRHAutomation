@@ -74,6 +74,105 @@ function withoutTests(xml: string, drop: Set<string>): string | null {
   return out.replace(/<testsuites\b[^>]*>/, (open) => withAttrs(`${open}`, { ...total }));
 }
 
+export interface TestTotals {
+  total: number;
+  passed: number;
+  failed: number;
+  knownIssues: number;
+  skipped: number;
+}
+
+/**
+ * Final totals across all worker files (call after keepLatestJUnitResults and
+ * annotateKnownIssues). A known issue is a skipped test whose reason starts
+ * with "Known issue"; other skips are counted apart.
+ */
+export function junitTotals(dir: string): TestTotals {
+  const totals: TestTotals = { total: 0, passed: 0, failed: 0, knownIssues: 0, skipped: 0 };
+  for (const name of readdirSync(dir).filter((file) => /^results-.*\.xml$/.test(file))) {
+    for (const testcase of readFileSync(path.join(dir, name), 'utf8').match(TESTCASE) ?? []) {
+      totals.total += 1;
+      if (/<(failure|error)\b/.test(testcase)) totals.failed += 1;
+      else if (/<skipped\s+message="Known issue/.test(testcase)) totals.knownIssues += 1;
+      else if (/<skipped\b/.test(testcase)) totals.skipped += 1;
+      else totals.passed += 1;
+    }
+  }
+  return totals;
+}
+
+/**
+ * One-line summary, e.g. "iOS - 6 passed, 1 known issue, 0 failed" (skipped
+ * only when > 0). Plain characters only: it is also an Azure DevOps build tag.
+ */
+export function totalsLine(platform: string, t: TestTotals): string {
+  const parts = [
+    `${t.passed} passed`,
+    `${t.knownIssues} known issue${t.knownIssues === 1 ? '' : 's'}`,
+    `${t.failed} failed`,
+  ];
+  if (t.skipped > 0) parts.push(`${t.skipped} skipped`);
+  return `${platform} - ${parts.join(', ')}`;
+}
+
+/** The JUnit reporter's testcase name: the title split on non-alphanumerics, re-joined by spaces. */
+const junitTestName = (title: string) =>
+  title
+    .split(/[^a-zA-Z0-9@]+/)
+    .filter(Boolean)
+    .join(' ');
+
+const xmlAttr = (value: string) =>
+  value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+/**
+ * Launcher side, after the run: give each known issue's `<skipped>` element
+ * its reason (`message="Known issue: …"`), which the Azure DevOps Tests tab
+ * shows for the test. Reasons come from `knownIssuesFile` (one line per known
+ * issue: `test title <TAB> reason`, written by src/core/knownIssue.ts).
+ * Never throws.
+ */
+export function annotateKnownIssues(
+  dir: string,
+  knownIssuesFile: string,
+  log: (message: string) => void,
+): void {
+  try {
+    let lines: string[];
+    try {
+      lines = readFileSync(knownIssuesFile, 'utf8').split('\n').filter(Boolean);
+    } catch {
+      return; // no known issues in this run
+    }
+    const reasons = new Map<string, string>();
+    for (const line of lines) {
+      const [title, reason] = line.split('\t');
+      if (title && reason) reasons.set(junitTestName(title), reason);
+    }
+    for (const name of readdirSync(dir).filter((file) => /^results-.*\.xml$/.test(file))) {
+      const file = path.join(dir, name);
+      const xml = readFileSync(file, 'utf8');
+      let count = 0;
+      const updated = xml.replace(TESTCASE, (testcase) => {
+        const reason = reasons.get(attr(testcase, 'name'));
+        if (!reason || !/<skipped\s*\/>/.test(testcase)) return testcase;
+        count += 1;
+        return testcase.replace(/<skipped\s*\/>/, `<skipped message="${xmlAttr(reason)}"/>`);
+      });
+      if (count > 0) {
+        writeFileSync(file, updated, 'utf8');
+        log(`JUnit: ${name}: ${count} known issue(s) reported as skipped, with the reason`);
+      }
+    }
+  } catch (error) {
+    log(`JUnit: could not annotate known issues (${(error as Error).message})`);
+  }
+}
+
 /**
  * Launcher side, after the run: for a test reported by more than one worker
  * file, keep only the newest report. Never throws: on any problem the files

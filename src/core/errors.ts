@@ -15,3 +15,15 @@ export class NotRetryableError extends Error {
 
 export const isNotRetryable = (error: unknown): boolean =>
   error instanceof NotRetryableError || (error as Error | undefined)?.name === 'NotRetryableError';
+
+/**
+ * A failure that matches a defect already reported to the app team. The
+ * scenario is reported as SKIPPED with the reason ("Known issue: …") instead
+ * of failed — see src/core/knownIssue.ts. Thrown only on iOS today.
+ */
+export class KnownIssueError extends Error {
+  override readonly name = 'KnownIssueError';
+}
+
+export const isKnownIssue = (error: unknown): boolean =>
+  error instanceof KnownIssueError || (error as Error | undefined)?.name === 'KnownIssueError';

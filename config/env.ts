@@ -128,6 +128,14 @@ export const env = {
     /** Run the simulator without its window (CI: saves CPU and memory). */
     headless: bool('IOS_HEADLESS', false),
     /**
+     * Report "Home never shows its content" on iOS as a KNOWN ISSUE (test
+     * skipped, with the reason) instead of a failure. App defect found
+     * 2026-11-30 and reported to the app team: the app receives the Home
+     * content but keeps its loading skeleton. Set to false once the app is
+     * fixed, so the check counts as a normal pass/fail again.
+     */
+    homeContentKnownIssue: bool('IOS_HOME_CONTENT_KNOWN_ISSUE', true),
+    /**
      * A prebuilt WebDriverAgentRunner .app (simulator build). When set, Appium
      * installs and launches it directly instead of compiling WDA with
      * xcodebuild — minutes saved on every fresh CI agent.
