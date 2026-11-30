@@ -11,6 +11,8 @@
 #   TEST_USER_EMAIL     (secret)
 #   TEST_USER_PASSWORD  (secret)
 #   APP_SAS_TOKEN       (secret, optional — only if the blob container is private)
+#   ANDROID_APP_SAS_TOKEN (secret, optional — a SAS made for mrh.apk alone,
+#                       sr=b; used instead of APP_SAS_TOKEN for the APK only)
 # ─────────────────────────────────────────────────────────────────────────────
 
 name: android-e2e-$(Date:yyyyMMdd)$(Rev:.r)
@@ -111,10 +113,25 @@ jobs:
       # the run in seconds, not after the emulator start and dependency
       # install (2026-11-24: the storage account was disabled, HTTP 403, and
       # the run only found out after ~5 min). The device needs it much later.
-      - bash: ./scripts/ci/download-app.sh android "${{ parameters.apkUrl }}"
+      #
+      # Token: ANDROID_APP_SAS_TOKEN when set, else the shared APP_SAS_TOKEN.
+      # A SAS generated on one file (sr=b) works for that file only, so a
+      # token made for mrh.apk must not replace the shared one: the iOS
+      # pipeline downloads MountainRose.app.zip with APP_SAS_TOKEN.
+      - bash: |
+          set -euo pipefail
+          # An undefined pipeline variable arrives literally as "$(NAME)".
+          if [[ -n "${ANDROID_APP_SAS_TOKEN:-}" && "$ANDROID_APP_SAS_TOKEN" != '$('* ]]; then
+            echo "[app] using ANDROID_APP_SAS_TOKEN"
+            export APP_SAS_TOKEN="$ANDROID_APP_SAS_TOKEN"
+          else
+            echo "[app] using APP_SAS_TOKEN"
+          fi
+          ./scripts/ci/download-app.sh android "${{ parameters.apkUrl }}"
         displayName: Download APK
         env:
           APP_SAS_TOKEN: $(APP_SAS_TOKEN)
+          ANDROID_APP_SAS_TOKEN: $(ANDROID_APP_SAS_TOKEN)
 
       - task: Cache@2
         displayName: Cache emulator system image
