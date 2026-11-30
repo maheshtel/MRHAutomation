@@ -30,7 +30,7 @@ const sectionNames = (keys: readonly (keyof typeof HOME_SECTIONS)[]) =>
 // config/wdio.shared.conf.ts — since they don't sign out themselves.
 describe('Feature: Login @smoke', () => {
   // `function`, not an arrow: orKnownIssue needs Mocha's `this` to mark a
-  // known issue as skipped (iOS only today; Android never raises one).
+  // known issue as skipped (the Home content defect, iOS and Android).
   it('Scenario: A customer signs in and sees the full Home page', async function () {
     await addFeature('Login');
     await addSeverity('blocker');

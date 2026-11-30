@@ -50,6 +50,54 @@ export async function nodesWithTestId(pattern: RegExp): Promise<SourceNode[]> {
   return nodes;
 }
 
+/**
+ * Android only: like `nodesWithTestId`, but a matching node whose own label
+ * does not match `labelPattern` takes the label of its first DESCENDANT that
+ * does. For containers made `accessible={false}` (no content-desc of their
+ * own) whose readable label sits on a child — e.g. the app's wishlist card
+ * since 2026-11-05 (WishlistListCard: the card is silent for screen readers,
+ * its title carries "<name>, N items").
+ */
+export async function androidNodesWithInnerLabel(
+  pattern: RegExp,
+  labelPattern: RegExp,
+): Promise<SourceNode[]> {
+  return nodesWithInnerLabelIn(await driver.getPageSource(), pattern, labelPattern);
+}
+
+/** The parsing behind androidNodesWithInnerLabel (exported for offline checks). */
+export function nodesWithInnerLabelIn(
+  source: string,
+  pattern: RegExp,
+  labelPattern: RegExp,
+): SourceNode[] {
+  const nodes: SourceNode[] = [];
+  // Matching containers still waiting for a label, with the depth of their children.
+  const open: { node: SourceNode; depth: number }[] = [];
+  let depth = 0;
+  for (const tag of source.match(/<\/?[A-Za-z][^>]*>/g) ?? []) {
+    if (tag.startsWith('</')) {
+      depth -= 1;
+      while (open.length && open[open.length - 1].depth > depth) open.pop();
+      continue;
+    }
+    const selfClosing = tag.endsWith('/>');
+    const label = attribute(tag, 'content-desc') ?? '';
+    if (open.length && labelPattern.test(label)) {
+      for (const container of open) container.node.label = label;
+      open.length = 0;
+    }
+    const testId = attribute(tag, 'resource-id');
+    if (testId && pattern.test(testId)) {
+      const node = { testId, label };
+      nodes.push(node);
+      if (!labelPattern.test(label) && !selfClosing) open.push({ node, depth: depth + 1 });
+    }
+    if (!selfClosing) depth += 1;
+  }
+  return nodes;
+}
+
 interface Frame {
   width: number;
   height: number;

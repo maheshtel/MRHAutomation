@@ -8,8 +8,8 @@
  * rather than a failure, and the step no longer fails. Evidence (screenshot,
  * page source) is still captured, exactly as for a failure.
  *
- * Only errors thrown as KnownIssueError are converted (today: the iOS Home
- * content defect, see HomeScreen). Anything else still fails the test.
+ * Only errors thrown as KnownIssueError are converted (today: the Home
+ * content defect on iOS and Android, see HomeScreen). Anything else still fails.
  */
 import { appendFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';

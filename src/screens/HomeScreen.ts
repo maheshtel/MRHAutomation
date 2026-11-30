@@ -9,6 +9,7 @@
 import { $$, driver } from '@wdio/globals';
 import { env } from '../../config/env';
 import { App } from '../core/app';
+import { appLogLines } from '../core/deviceLog';
 import { screenSize } from '../core/elements';
 import { KnownIssueError, NotRetryableError } from '../core/errors';
 import { scroll, swipe } from '../core/gestures';
@@ -20,6 +21,68 @@ import { BaseScreen } from './BaseScreen';
 import { TabBar } from './TabBar';
 
 const log = createLogger('home');
+
+/** The app's redux key for the Home content shell (app src/store/homeState.ts). */
+const CONTENT_KEY = 'home/content/raw';
+
+/**
+ * Android: why Home is still on its skeleton, read from the app's own log
+ * (app src/hooks/useContent.ts + useResourcePoller.ts, printed at WARN/ERROR
+ * in release builds). Home shows its skeleton while the content list is empty
+ * (app HomeScreen.tsx); the list is only filled by a content fetch that
+ * succeeds AND passes the app's content check (types/homeShellValidity.ts).
+ * `proven` = the log names an app/backend cause; false = nothing logged, so
+ * the cause is unknown and the test must fail normally.
+ */
+async function androidHomeContentCause(): Promise<HomeContentCause> {
+  return homeContentCauseFrom(await appLogLines(APP_CONTENT_LOG));
+}
+
+const APP_CONTENT_LOG =
+  /\[(?:WARN|ERROR)\] \[(?:useContent|useResourcePoller)\] (?:home content shell rejected|content — invalid shell|fetch failed|timed out waiting for data)/;
+
+export interface HomeContentCause {
+  proven: boolean;
+  text: string;
+  lines: string[];
+}
+
+/** The interpretation behind androidHomeContentCause (pure, for offline checks). */
+export function homeContentCauseFrom(lines: string[]): HomeContentCause {
+  const contentLines = lines.filter((line) => /\[useContent\]/.test(line) || line.includes(CONTENT_KEY));
+  const rejected = contentLines
+    .map((line) => /(?:home content shell rejected|invalid shell reached publish).*"reason":"([^"]+)"/.exec(line)?.[1])
+    .filter(Boolean);
+  if (rejected.length > 0) {
+    return {
+      proven: true,
+      lines: contentLines,
+      text:
+        `The app REJECTED the Home content the API sent ${rejected.length} time(s) ` +
+        `(reason: "${[...new Set(rejected)].join('", "')}"; app types/homeShellValidity.ts) ` +
+        `and, with no saved copy on a fresh install, keeps its loading skeleton.`,
+    };
+  }
+  const failed = contentLines
+    .map((line) => /fetch failed.*"message":"([^"]+)"/.exec(line)?.[1] ?? (/timed out waiting/.test(line) ? 'server still processing after 5 min' : undefined))
+    .filter(Boolean);
+  if (failed.length > 0) {
+    return {
+      proven: true,
+      lines: contentLines,
+      text:
+        `The app's Home content request FAILED ${failed.length} time(s) ` +
+        `("${[...new Set(failed)].join('", "')}"), so Home keeps its loading skeleton.`,
+    };
+  }
+  return {
+    proven: false,
+    lines: contentLines,
+    text:
+      'The app logged no content rejection or failure (device log, tag ReactNativeJS), ' +
+      'so the cause is not proven: see logs/device/logcat.txt and the screenshot.',
+  };
+}
 
 export type HomeSectionKey =
   | 'topBanner'
@@ -176,7 +239,21 @@ class HomeScreenObject extends BaseScreen {
       // is the app not displaying content it received, not a hollow API answer.
       // Reported to the app team: while IOS_HOME_CONTENT_KNOWN_ISSUE is on, the
       // scenario is reported as a known issue (skipped), not a failure.
-      if (!isAndroid() && env.ios.homeContentKnownIssue) {
+      if (isAndroid()) {
+        // Name the cause from the app's own device log (see src/core/deviceLog.ts).
+        const cause = await androidHomeContentCause();
+        log.warn(`Home content cause (app device log): ${cause.text}`);
+        for (const line of cause.lines) log.warn(`  app log: ${line}`);
+        if (cause.proven && env.android.homeContentKnownIssue) {
+          throw new KnownIssueError(
+            `Android app/backend defect (reported to the app team): Home stays on its loading ` +
+              `skeleton. ${cause.text} Checked for ${Math.round((Date.now() - started) / 1000)}s ` +
+              `with ${attempts} pull(s) to refresh.`,
+          );
+        }
+        throw new NotRetryableError(`${summary}${cause.text} Not retried.`);
+      }
+      if (env.ios.homeContentKnownIssue) {
         throw new KnownIssueError(
           `iOS app defect (reported to the app team): Home stays on its loading ` +
             `skeleton although the app receives the Home content (about 370 KB, see ` +
@@ -185,15 +262,10 @@ class HomeScreenObject extends BaseScreen {
         );
       }
       throw new NotRetryableError(
-        isAndroid()
-          ? summary +
-              'The content API (GET /api/secure/contents?group_content_key=content_home) kept ' +
-              'returning a home shell the app rejects (empty mobile-pages section; Android: see ' +
-              '"home content shell rejected" in logs/device/logcat.txt). Backend fault: not retried.'
-          : summary +
-              'App defect (iOS): the app receives the Home content (about 370 KB, see ' +
-              'logs/simulator.log, CFNetwork summaries) but keeps showing its loading skeleton. ' +
-              'Re-running cannot fix it: not retried.',
+        summary +
+          'App defect (iOS): the app receives the Home content (about 370 KB, see ' +
+          'logs/simulator.log, CFNetwork summaries) but keeps showing its loading skeleton. ' +
+          'Re-running cannot fix it: not retried.',
       );
     }
     throw new Error('Expected the Home screen with its top banner (CMS content loaded)');

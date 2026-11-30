@@ -115,6 +115,14 @@ export const env = {
     udid: optional('ANDROID_UDID'),
     avd: optional('ANDROID_AVD'),
     platformVersion: optional('ANDROID_PLATFORM_VERSION'),
+    /**
+     * Report "Home never shows its content" on Android as a KNOWN ISSUE (test
+     * skipped, with the reason) instead of a failure — but ONLY when the app's
+     * own device log proves the cause (the app rejected the content the API
+     * sent, or the content request failed). Without that proof it still fails.
+     * App/backend defect, open since 2026-11-24; set to false once it is fixed.
+     */
+    homeContentKnownIssue: bool('ANDROID_HOME_CONTENT_KNOWN_ISSUE', false),
   },
 
   ios: {

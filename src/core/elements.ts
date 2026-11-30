@@ -12,6 +12,7 @@
  */
 import { $$, driver } from '@wdio/globals';
 import { env } from '../../config/env';
+import { App } from './app';
 import { createLogger } from './logger';
 import type { Selector } from './locators';
 import { isAndroid } from './platform';
@@ -106,8 +107,24 @@ export async function isShown(element: WebdriverIO.Element, selector?: Selector)
  * Wait until the element is on screen (see `isShown`) and return it.
  * Re-queries on every poll, so a re-rendered element never leaves the wait
  * holding a stale reference.
+ *
+ * Android: when the wait times out, a system dialog may be covering the app
+ * (CI 2026-11-30: "Bluetooth keeps stopping" mid-test failed a spec twice).
+ * If one is found and dismissed, the wait runs once more. iOS: unchanged.
  */
 export async function waitForDisplayed(selector: Selector, opts: WaitOptions = {}) {
+  const timeoutMsg = `Expected "${describe(selector, opts.name)}" to be displayed`;
+  try {
+    return await waitForDisplayedOnce(selector, opts, timeoutMsg);
+  } catch (error) {
+    if (!isAndroid() || !String((error as Error)?.message).includes(timeoutMsg)) throw error;
+    if (!(await App.dismissSystemDialogs())) throw error;
+    log.warn(`A system dialog covered the app while waiting for "${describe(selector, opts.name)}": dismissed it, waiting again`);
+    return waitForDisplayedOnce(selector, opts, timeoutMsg);
+  }
+}
+
+async function waitForDisplayedOnce(selector: Selector, opts: WaitOptions, timeoutMsg: string) {
   let found: WebdriverIO.Element | undefined;
   await driver.waitUntil(
     async () => {
@@ -127,7 +144,7 @@ export async function waitForDisplayed(selector: Selector, opts: WaitOptions = {
     {
       timeout: opts.timeout ?? env.run.waitTimeout,
       interval: 300,
-      timeoutMsg: `Expected "${describe(selector, opts.name)}" to be displayed`,
+      timeoutMsg,
     },
   );
   return found as WebdriverIO.Element;

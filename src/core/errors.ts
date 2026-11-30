@@ -19,7 +19,7 @@ export const isNotRetryable = (error: unknown): boolean =>
 /**
  * A failure that matches a defect already reported to the app team. The
  * scenario is reported as SKIPPED with the reason ("Known issue: …") instead
- * of failed — see src/core/knownIssue.ts. Thrown only on iOS today.
+ * of failed — see src/core/knownIssue.ts. Today: the Home content defect.
  */
 export class KnownIssueError extends Error {
   override readonly name = 'KnownIssueError';

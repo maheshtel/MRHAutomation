@@ -19,6 +19,13 @@ const ANDROID_PERMISSION_ALLOW =
 /** System "<app> isn't responding" dialog → its "Wait" button. */
 const ANDROID_ANR_WAIT = 'android=new UiSelector().resourceId("android:id/aerr_wait")';
 
+/**
+ * System "<app> keeps stopping" crash dialog → its "Close app" button. Android
+ * CI 2026-11-30: "Bluetooth keeps stopping" (an emulator system service, not
+ * this app) covered the screen mid-test and failed Quantity on both attempts.
+ */
+const ANDROID_CRASH_CLOSE = 'android=new UiSelector().resourceId("android:id/aerr_close")';
+
 /** The Home tab is present on every screen once the app has painted. */
 const homeTab = () => by.label('Home tab');
 
@@ -77,22 +84,32 @@ export const App = {
 
   /**
    * Clear system dialogs that cover the app: the notification-permission
-   * prompt, and Android's "<app> isn't responding" dialog that busy CI
-   * emulators raise for system apps (tapping Wait leaves everything running).
-   * Never throws.
+   * prompt, Android's "<app> isn't responding" dialog that busy CI emulators
+   * raise for system apps (tapping Wait leaves everything running), and
+   * Android's "<app> keeps stopping" crash dialog (Close app). Returns true
+   * when something was dismissed. Never throws.
    */
-  async dismissSystemDialogs(): Promise<void> {
+  async dismissSystemDialogs(): Promise<boolean> {
+    let dismissed = false;
     try {
       if (isAndroid()) {
         const allow = await $(ANDROID_PERMISSION_ALLOW);
         if (await allow.isDisplayed().catch(() => false)) {
           log.info('Accepting Android permission dialog');
           await allow.click();
+          dismissed = true;
         }
         const wait = await $(ANDROID_ANR_WAIT);
         if (await wait.isDisplayed().catch(() => false)) {
           log.warn('Dismissing an Android "isn\'t responding" dialog (Wait)');
           await wait.click();
+          dismissed = true;
+        }
+        const close = await $(ANDROID_CRASH_CLOSE);
+        if (await close.isDisplayed().catch(() => false)) {
+          log.warn('Dismissing an Android "keeps stopping" dialog (Close app)');
+          await close.click();
+          dismissed = true;
         }
       } else if (env.ios.deviceType === 'real') {
         // autoAcceptAlerts covers this; this is the fallback for real devices
@@ -103,6 +120,7 @@ export const App = {
     } catch {
       // No dialog — nothing to do.
     }
+    return dismissed;
   },
 
   /** Terminate and relaunch the app, keeping its data. */

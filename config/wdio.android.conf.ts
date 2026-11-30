@@ -5,10 +5,17 @@
  */
 import { rmSync } from 'node:fs';
 import { isNotRetryable } from '../src/core/errors';
+import { KNOWN_ISSUES_FILE } from '../src/core/knownIssue';
 import { appiumConnection } from './appium';
 import { androidCapabilities } from './capabilities';
 import { env, validatePlatform } from './env';
-import { junitFileName, junitTotals, keepLatestJUnitResults, totalsLine } from './junitRetries';
+import {
+  annotateKnownIssues,
+  junitFileName,
+  junitTotals,
+  keepLatestJUnitResults,
+  totalsLine,
+} from './junitRetries';
 import {
   failIfResultsFailed,
   narrowRetry,
@@ -47,7 +54,10 @@ export const config: WebdriverIO.Config = {
     startedRunners.add(cid);
     if (!isRetry) {
       // First worker of the run: forget outcomes from an earlier local run.
-      if (startedRunners.size === 1) rmSync(outcomesFile(env.paths.logs), { force: true });
+      if (startedRunners.size === 1) {
+        rmSync(outcomesFile(env.paths.logs), { force: true });
+        rmSync(KNOWN_ISSUES_FILE, { force: true });
+      }
       return;
     }
     narrowRetry(specs, env.paths.logs, say);
@@ -61,6 +71,7 @@ export const config: WebdriverIO.Config = {
   onComplete: (exitCode) => {
     removeEmptyJUnitFiles(env.paths.junit);
     keepLatestJUnitResults(env.paths.junit, say);
+    annotateKnownIssues(env.paths.junit, KNOWN_ISSUES_FILE, say);
     let failed = 0;
     try {
       const totals = junitTotals(env.paths.junit);
@@ -85,9 +96,13 @@ export const config: WebdriverIO.Config = {
           ? 'final'
           : 'fail';
     recordOutcome(env.paths.logs, outcome, test.file, `${test.parent} — ${test.title}`);
+    // A known issue ends as a skip (src/core/knownIssue.ts), which already
+    // saved its evidence: don't let the shared hook treat it as a failure
+    // (second evidence capture + app restart). Same as wdio.ios.conf.ts.
+    const forShared = result.skipped ? { ...result, passed: true, error: undefined } : result;
     const shared = sharedConfig.afterTest;
-    if (typeof shared === 'function') await shared(test, context, result);
-    else if (Array.isArray(shared)) for (const hook of shared) await hook(test, context, result);
+    if (typeof shared === 'function') await shared(test, context, forShared);
+    else if (Array.isArray(shared)) for (const hook of shared) await hook(test, context, forShared);
   },
 
   /** A failed Mocha hook is not a test outcome: then a retry re-runs everything, as before. */

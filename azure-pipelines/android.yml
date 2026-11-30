@@ -263,6 +263,17 @@ jobs:
           # run (new session, warmed-up device) instead of failing outright.
           SPEC_FILE_RETRIES: '1'
           WAIT_TIMEOUT: '45000' # shared hosted agents are slower than a dev machine
+          # Home stuck on its loading skeleton: pull to refresh for up to 60 s
+          # (default 180 s). On 2026-11-30 three runs (old and new APK) pulled
+          # 5–6 times for ~200 s per attempt and it never recovered; same
+          # setting as ios.yml.
+          CONTENT_RECOVERY_TIMEOUT: '60000'
+          # Home content defect (open since 2026-11-24, reported to the app
+          # team): when the app's own device log PROVES the cause (content
+          # rejected / content request failed), Login is reported as a known
+          # issue (skipped, with that reason) instead of a failure. Without
+          # that proof it still fails. Set to 'false' once the app is fixed.
+          ANDROID_HOME_CONTENT_KNOWN_ISSUE: 'true'
           LOG_LEVEL: warn
           # Each finished spec's logs + failure evidence are uploaded as they
           # happen, so they survive even if the agent is lost mid-run.

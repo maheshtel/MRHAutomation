@@ -32,7 +32,8 @@ import { tapPastKeyboard } from '../core/keyboard';
 import { createLogger } from '../core/logger';
 import { by } from '../core/locators';
 import { type EdgeOffset, tapNested } from '../core/nested';
-import { nodesWithTestId } from '../core/pageSource';
+import { androidNodesWithInnerLabel, nodesWithTestId } from '../core/pageSource';
+import { isAndroid } from '../core/platform';
 import { BaseScreen } from './BaseScreen';
 
 const log = createLogger('lists');
@@ -47,9 +48,11 @@ const CARD_DELETE: EdgeOffset = { fromRight: 41, fromBottom: 37 };
 const CARD_ID = /^wishlist-card-[0-9]+$/;
 const MAX_SCAN_SWIPES = 30;
 
+const CARD_LABEL = /^(.*), (\d+) items?$/;
+
 /** "Summer Teas, 3 items" → { name: "Summer Teas", count: 3 } */
 export const parseCardLabel = (label: string) => {
-  const match = label.match(/^(.*), (\d+) items?$/);
+  const match = label.match(CARD_LABEL);
   return match ? { name: match[1], count: Number(match[2]) } : { name: label, count: 0 };
 };
 
@@ -106,9 +109,20 @@ class WishlistsScreenObject extends BaseScreen {
 
   // ── Scanning ───────────────────────────────────────────────────────────────
 
-  /** Cards on screen, read from one page-source call (see src/core/pageSource.ts). */
+  /**
+   * Cards on screen, read from one page-source call (see src/core/pageSource.ts).
+   *
+   * Android: app builds since 2026-11-05 make the card itself silent for
+   * screen readers (accessible={false}), so its content-desc is EMPTY and
+   * "<name>, N items" sits on the card's title instead. Android CI 2026-11-30
+   * (new APK): every card read as nameless, so a list the test had just
+   * created "was not in My Lists" and Cleanup found nothing to delete.
+   * Reading the label from inside the card works for old and new builds.
+   */
   private async visibleCards(): Promise<Card[]> {
-    const nodes = await nodesWithTestId(CARD_ID);
+    const nodes = isAndroid()
+      ? await androidNodesWithInnerLabel(CARD_ID, CARD_LABEL)
+      : await nodesWithTestId(CARD_ID);
     return nodes.map(({ testId, label }) => ({ id: testId, ...parseCardLabel(label) }));
   }
 
