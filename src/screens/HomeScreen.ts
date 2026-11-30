@@ -8,6 +8,7 @@
  */
 import { $$, driver } from '@wdio/globals';
 import { env } from '../../config/env';
+import { App } from '../core/app';
 import { screenSize } from '../core/elements';
 import { NotRetryableError } from '../core/errors';
 import { scroll, swipe } from '../core/gestures';
@@ -16,6 +17,7 @@ import { by, type Selector } from '../core/locators';
 import { nodesWithTestId } from '../core/pageSource';
 import { isAndroid } from '../core/platform';
 import { BaseScreen } from './BaseScreen';
+import { TabBar } from './TabBar';
 
 const log = createLogger('home');
 
@@ -101,13 +103,21 @@ class HomeScreenObject extends BaseScreen {
 
   /**
    * The check above, plus the recovery a user would make when the content
-   * never arrives. Both platforms (iOS since 2026-11-27).
+   * never arrives: pull to refresh on Android, relaunch the app on iOS.
    *
    * iOS, 2026-11-27 CI: login failed on all 4 attempts (05:15–05:38 UTC) with
    * Home on the same "Loading home" skeleton. The simulator was fast (page
    * source 0.5–3 s, ~60 checks per attempt), so the content never arrived.
    * The iOS release build writes no JS log to the simulator log, so the
    * rejection itself is not visible there.
+   *
+   * iOS, 2026-11-30 CI: why pulling does not help there. Every pull reached the
+   * app (a new request ~1 s after each of 12 pulls in 2 sessions), and every
+   * one got a ~2 KB answer; Home stayed on the skeleton. The full content
+   * (~370 KB) arrived ONLY as the first fetch of a freshly launched app: 4 of
+   * 4 launches (pids 47845, 77802, 93024, 16008), each 15–25 s after launch,
+   * signed in or not. So the iOS recovery relaunches the app (data and
+   * sign-in kept, see App.restart) instead of pulling.
    *
    * The content API intermittently returns a home "shell" whose mobile-pages
    * section is empty. The app rejects it ("home content shell rejected" in the
@@ -129,33 +139,64 @@ class HomeScreenObject extends BaseScreen {
   private async waitForContentWithRecovery(timeout: number): Promise<void> {
     const PULL_WAIT_MS = Math.min(env.run.waitTimeout, 30_000);
     const budget = env.run.contentRecoveryTimeout;
+    const action = isAndroid() ? 'pull to refresh' : 'app relaunch';
     let state = await this.homeContentWithin(timeout);
     const started = Date.now();
-    let pulls = 0;
+    let attempts = 0;
     while (state === 'skeleton' && Date.now() - started < budget) {
-      pulls += 1;
-      log.info(
-        'Home is still on its loading skeleton: the app rejected the content the API sent ' +
-          `(device log: "home content shell rejected"). Pull to refresh #${pulls}, as a user ` +
-          `would (recovering for up to ${Math.round(budget / 1000)}s).`,
-      );
-      await this.pullToRefresh();
-      state = await this.homeContentWithin(PULL_WAIT_MS);
+      attempts += 1;
+      if (isAndroid()) {
+        log.info(
+          'Home is still on its loading skeleton: the app rejected the content the API sent ' +
+            `(device log: "home content shell rejected"). Pull to refresh #${attempts}, as a user ` +
+            `would (recovering for up to ${Math.round(budget / 1000)}s).`,
+        );
+        await this.pullToRefresh();
+        state = await this.homeContentWithin(PULL_WAIT_MS);
+      } else {
+        state = await this.relaunchForContent(attempts, budget, timeout);
+      }
     }
     if (state === 'loaded') {
-      if (pulls > 0) log.info(`Home content loaded after ${pulls} pull(s) to refresh`);
+      if (attempts > 0) {
+        log.warn(
+          `Home content loaded after ${attempts} ${action}(s). App/backend defect worked around: ` +
+            'Home stayed on its loading skeleton until then (see HomeScreen.waitForContentWithRecovery).',
+        );
+      }
       return;
     }
     if (state === 'skeleton') {
       throw new NotRetryableError(
         `Home content never loaded: the screen still shows the loading skeleton ("Loading home") ` +
-          `after ${pulls} pulls to refresh over ${Math.round((Date.now() - started) / 1000)}s. ` +
+          `after ${attempts} ${action}(s) over ${Math.round((Date.now() - started) / 1000)}s. ` +
           'The content API (GET /api/secure/contents?group_content_key=content_home) kept ' +
-          'returning a home shell with an empty mobile-pages section, which the app rejects ' +
-          '(Android: see "home content shell rejected" in logs/device/logcat.txt). Backend fault: not retried.',
+          'returning a home shell the app rejects (empty mobile-pages section; Android: see ' +
+          '"home content shell rejected" in logs/device/logcat.txt). Backend fault: not retried.',
       );
     }
     throw new Error('Expected the Home screen with its top banner (CMS content loaded)');
+  }
+
+  /**
+   * iOS recovery round: relaunch the app (its data and sign-in are kept), come
+   * back to Home, and wait for the content the fresh launch fetches. On CI the
+   * full content arrived 15–25 s after a launch; `timeout` (60 s) covers it.
+   */
+  private async relaunchForContent(
+    attempt: number,
+    budget: number,
+    timeout: number,
+  ): Promise<'loaded' | 'skeleton' | 'other'> {
+    log.warn(
+      'Home is still on its loading skeleton. Pulling to refresh does not recover it on iOS ' +
+        '(each refetch gets a ~2 KB shell the app rejects; only a freshly launched app has been ' +
+        `seen to get the full content). App relaunch #${attempt}, keeping the sign-in ` +
+        `(recovering for up to ${Math.round(budget / 1000)}s).`,
+    );
+    await App.restart();
+    await TabBar.open('Home');
+    return this.homeContentWithin(timeout);
   }
 
   /**
