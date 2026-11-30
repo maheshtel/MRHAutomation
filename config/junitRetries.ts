@@ -1,0 +1,105 @@
+/**
+ * JUnit results across spec-file retries.
+ *
+ * Every worker writes its own JUnit file. A spec-file retry is a second worker
+ * under the same runner id, so with a file name built from the cid alone the
+ * retry OVERWROTE the first worker's file: on 2026-11-30 (iOS) the retry ran
+ * only the failed login spec, and the Tests tab showed 1 test, 0% passed,
+ * although 6 of 7 had passed. Worker files are therefore named by cid plus
+ * worker start time, and after the run `keepLatestJUnitResults` drops every
+ * testcase that a LATER file reports again, so each test counts once, with
+ * its final outcome.
+ *
+ * The XML is the WebdriverIO JUnit reporter's own output (xmlbuilder, values
+ * escaped), so plain pattern matching on its elements is reliable here.
+ */
+import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+/** Fixed when this module loads, i.e. once per worker process. */
+const WORKER_STARTED = new Date().toISOString().replace(/[-:.]/g, '');
+
+/** JUnit file name for this worker: `results-<cid>-<start time>.xml` (sortable by time). */
+export const junitFileName = ({ cid }: { cid: string }): string =>
+  `results-${cid}-${WORKER_STARTED}.xml`;
+
+const TESTCASE = /<testcase\b[^>]*?(?:\/>|>[\s\S]*?<\/testcase>)/g;
+const TESTSUITE = /<testsuite\b[^>]*?(?:\/>|>[\s\S]*?<\/testsuite>)/g;
+
+const attr = (element: string, name: string): string =>
+  new RegExp(`\\s${name}="([^"]*)"`).exec(element.slice(0, element.indexOf('>') + 1))?.[1] ?? '';
+
+const testKey = (testcase: string) => `${attr(testcase, 'classname')}\u0000${attr(testcase, 'name')}`;
+
+/** Set (or add) attributes on an element's opening tag only. */
+function withAttrs(element: string, values: Record<string, number>): string {
+  const end = element.indexOf('>');
+  let open = element.slice(0, end);
+  const selfClosing = open.endsWith('/');
+  if (selfClosing) open = open.slice(0, -1);
+  for (const [name, value] of Object.entries(values)) {
+    const re = new RegExp(`(\\s${name}=)"[^"]*"`);
+    open = re.test(open) ? open.replace(re, `$1"${value}"`) : `${open} ${name}="${value}"`;
+  }
+  return open + (selfClosing ? '/' : '') + element.slice(end);
+}
+
+interface Counts {
+  tests: number;
+  failures: number;
+  errors: number;
+  skipped: number;
+}
+
+function countsOf(testcases: string[]): Counts {
+  return {
+    tests: testcases.length,
+    failures: testcases.filter((t) => /<failure\b/.test(t)).length,
+    errors: testcases.filter((t) => /<error\b/.test(t)).length,
+    skipped: testcases.filter((t) => /<skipped\b/.test(t)).length,
+  };
+}
+
+/** Remove the given tests from one JUnit document; null when nothing is left. */
+function withoutTests(xml: string, drop: Set<string>): string | null {
+  const total: Counts = { tests: 0, failures: 0, errors: 0, skipped: 0 };
+  const out = xml.replace(TESTSUITE, (suite) => {
+    const kept = suite.replace(TESTCASE, (testcase) => (drop.has(testKey(testcase)) ? '' : testcase));
+    const counts = countsOf(kept.match(TESTCASE) ?? []);
+    if (counts.tests === 0) return '';
+    for (const key of Object.keys(total) as (keyof Counts)[]) total[key] += counts[key];
+    return withAttrs(kept, { ...counts });
+  });
+  if (total.tests === 0) return null;
+  return out.replace(/<testsuites\b[^>]*>/, (open) => withAttrs(`${open}`, { ...total }));
+}
+
+/**
+ * Launcher side, after the run: for a test reported by more than one worker
+ * file, keep only the newest report. Never throws: on any problem the files
+ * are left as they are.
+ */
+export function keepLatestJUnitResults(dir: string, log: (message: string) => void): void {
+  try {
+    const files = readdirSync(dir)
+      .filter((name) => /^results-.*\.xml$/.test(name))
+      .sort()
+      .reverse(); // newest first (names end in the worker's start time)
+    const reported = new Set<string>();
+    for (const name of files) {
+      const file = path.join(dir, name);
+      const xml = readFileSync(file, 'utf8');
+      const tests = (xml.match(TESTCASE) ?? []).map(testKey);
+      const drop = new Set(tests.filter((key) => reported.has(key)));
+      if (drop.size > 0) {
+        const updated = withoutTests(xml, drop);
+        if (updated === null) rmSync(file);
+        else writeFileSync(file, updated, 'utf8');
+        log(`JUnit: ${name}: dropped ${drop.size} result(s) superseded by a spec-file retry`);
+      }
+      for (const key of tests) reported.add(key);
+    }
+  } catch (error) {
+    log(`JUnit: could not merge retry results (${(error as Error).message}); files left as they are`);
+  }
+}

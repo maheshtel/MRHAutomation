@@ -10,6 +10,7 @@ import { controllableSimulatorUdid, rebootSimulator } from '../src/core/simulato
 import { appiumConnection } from './appium';
 import { iosCapabilities } from './capabilities';
 import { env, validatePlatform } from './env';
+import { junitFileName, keepLatestJUnitResults } from './junitRetries';
 import { sharedConfig } from './wdio.shared.conf';
 
 validatePlatform('ios');
@@ -76,6 +77,19 @@ export const config: WebdriverIO.Config = {
   ...sharedConfig,
   ...appiumConnection(),
   capabilities: [iosCapabilities()],
+
+  // Same reporters, but each worker writes its own JUnit file, so a spec-file
+  // retry no longer overwrites the first worker's results (see junitRetries.ts).
+  reporters: (sharedConfig.reporters ?? []).map((reporter) =>
+    Array.isArray(reporter) && reporter[0] === 'junit'
+      ? (['junit', { ...reporter[1], outputFileFormat: junitFileName }] as typeof reporter)
+      : reporter,
+  ),
+
+  /** Launcher side, after the run: each retried test counts once, with its final outcome. */
+  onComplete: () => {
+    keepLatestJUnitResults(env.paths.junit, (message) => console.log(`[ios] ${message}`));
+  },
 
   /**
    * Launcher side, before each worker. A spec-file retry (SPEC_FILE_RETRIES)
