@@ -167,12 +167,23 @@ class HomeScreenObject extends BaseScreen {
       return;
     }
     if (state === 'skeleton') {
-      throw new NotRetryableError(
+      const summary =
         `Home content never loaded: the screen still shows the loading skeleton ("Loading home") ` +
-          `after ${attempts} ${action}(s) over ${Math.round((Date.now() - started) / 1000)}s. ` +
-          'The content API (GET /api/secure/contents?group_content_key=content_home) kept ' +
-          'returning a home shell the app rejects (empty mobile-pages section; Android: see ' +
-          '"home content shell rejected" in logs/device/logcat.txt). Backend fault: not retried.',
+        `after ${attempts} ${action}(s) over ${Math.round((Date.now() - started) / 1000)}s. `;
+      // iOS, 2026-11-30 (simulator.log CFNetwork summaries): every app launch
+      // DID receive the full ~370 KB content response a few seconds in, yet Home
+      // stayed on the skeleton and no section requests followed. So on iOS this
+      // is the app not displaying content it received, not a hollow API answer.
+      throw new NotRetryableError(
+        isAndroid()
+          ? summary +
+              'The content API (GET /api/secure/contents?group_content_key=content_home) kept ' +
+              'returning a home shell the app rejects (empty mobile-pages section; Android: see ' +
+              '"home content shell rejected" in logs/device/logcat.txt). Backend fault: not retried.'
+          : summary +
+              'App defect (iOS): the app receives the Home content (about 370 KB, see ' +
+              'logs/simulator.log, CFNetwork summaries) but keeps showing its loading skeleton. ' +
+              'Re-running cannot fix it: not retried.',
       );
     }
     throw new Error('Expected the Home screen with its top banner (CMS content loaded)');
