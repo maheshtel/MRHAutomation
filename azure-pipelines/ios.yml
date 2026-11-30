@@ -313,6 +313,10 @@ jobs:
           # run (new session, warmed-up device) instead of failing outright.
           SPEC_FILE_RETRIES: '1'
           WAIT_TIMEOUT: '45000' # shared hosted agents are slower than a dev machine
+          # One app relaunch when Home stays on its loading skeleton (default 180 s
+          # = 3 relaunches). On 2026-11-30, 5 relaunches over two sessions never
+          # brought the content back; each costs ~80 s.
+          CONTENT_RECOVERY_TIMEOUT: '60000'
           LOG_LEVEL: warn
           # Each finished spec's logs + failure evidence are uploaded as they
           # happen, so they survive even if the agent is lost mid-run.
@@ -345,9 +349,21 @@ jobs:
           [[ -n "${IOS_UDID:-}" && "$IOS_UDID" != '$('* ]] || exit 0
           since="$(cat logs/.tests-started-at 2>/dev/null || true)"
           range=(--last 30m); [[ -n "$since" ]] && range=(--start "$since")
+          # Capped at 5 min: on a starved hosted Mac (or a wedged simulator)
+          # `log show` over a whole run can take forever. On 2026-11-30 it hung
+          # 16+ min and pushed the job toward its 90-min limit. Whatever was read
+          # before the cap is kept.
           xcrun simctl spawn "$IOS_UDID" log show "${range[@]}" --style compact \
             --predicate 'process CONTAINS "MountainRose" OR process CONTAINS "WebDriverAgent" OR process == "backboardd" OR ((process == "SpringBoard" OR process == "testmanagerd") AND (messageType == error OR messageType == fault))' \
-            > logs/simulator.log 2>/dev/null || true
+            > logs/simulator.log 2>/dev/null &
+          log_pid=$!
+          for _ in $(seq 1 300); do kill -0 "$log_pid" 2>/dev/null || break; sleep 1; done
+          if kill -0 "$log_pid" 2>/dev/null; then
+            pkill -TERM -P "$log_pid" 2>/dev/null || true
+            kill -TERM "$log_pid" 2>/dev/null || true
+            echo "##vso[task.logissue type=warning]Simulator log read stopped after 5 min; logs/simulator.log is partial."
+          fi
+          wait "$log_pid" 2>/dev/null || true
           # Crash / hang reports written during the run (simulator processes'
           # reports land in the host's DiagnosticReports).
           mkdir -p logs/diagnostic-reports
@@ -360,6 +376,7 @@ jobs:
         # "SucceededWithIssues" (continueOnError), which still collects it.
         condition: and(always(), ne(variables['Agent.JobStatus'], 'Succeeded'))
         continueOnError: true
+        timeoutInMinutes: 8 # backstop if even the 5-min cap above cannot stop it
 
       - task: PublishPipelineArtifact@1
         displayName: Publish reports (Allure, JUnit, screenshots, page sources)

@@ -4,16 +4,73 @@
  * Device selection comes from .env: IOS_DEVICE_TYPE, IOS_DEVICE_NAME,
  * IOS_PLATFORM_VERSION, IOS_UDID (+ signing settings for real devices).
  */
+import { appendFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import path from 'node:path';
 import { controllableSimulatorUdid, rebootSimulator } from '../src/core/simulator';
 import { appiumConnection } from './appium';
 import { iosCapabilities } from './capabilities';
-import { validatePlatform } from './env';
+import { env, validatePlatform } from './env';
 import { sharedConfig } from './wdio.shared.conf';
 
 validatePlatform('ios');
 
-/** Spec groups that already had a worker: a second worker for one is a spec-file retry. */
-const startedSpecGroups = new Set<string>();
+/**
+ * Runner ids that already had a worker. The launcher re-queues a spec-file
+ * retry under the same runner id, so a second worker for one is a retry.
+ */
+const startedRunners = new Set<string>();
+
+/**
+ * Per-test outcomes of the current run, one line per Mocha attempt:
+ * `pass|fail <TAB> spec file <TAB> test title`. Written by the worker
+ * (afterTest below), read by the launcher when it starts a spec-file retry.
+ */
+const OUTCOMES_FILE = path.join(env.paths.logs, '.test-outcomes.tsv');
+
+/**
+ * Spec files where some test's LAST attempt failed, or null when no failure
+ * was recorded (the session never started, or a hook failed). Null keeps
+ * the old behaviour: the retry re-runs everything.
+ */
+function failedSpecFiles(): string[] | null {
+  let lines: string[];
+  try {
+    lines = readFileSync(OUTCOMES_FILE, 'utf8').split('\n').filter(Boolean);
+  } catch {
+    return null;
+  }
+  const last = new Map<string, { file: string; passed: boolean }>();
+  for (const line of lines) {
+    const [outcome, file, title] = line.split('\t');
+    if (file) last.set(`${file}\t${title}`, { file, passed: outcome === 'pass' });
+  }
+  const failed = [...last.values()].filter((t) => !t.passed).map((t) => t.file);
+  return failed.length > 0 ? failed : null;
+}
+
+/** Launcher spec paths may be file:// URLs; the worker reports plain paths. */
+const normalise = (spec: string) => path.resolve(spec.replace(/^file:\/\//, ''));
+
+/**
+ * Make a spec-file retry re-run only the spec files that failed, in their
+ * original order. With SHARED_SESSION the "file" is the whole group: on
+ * 2026-11-30 one failed login test re-ran all 7 specs (22 min plus a
+ * simulator reboot) only to fail the same way. Mutates `specs` in place —
+ * the launcher passes this same array to the worker it starts next.
+ */
+function narrowRetryToFailedSpecs(specs: string[]): void {
+  const failed = failedSpecFiles();
+  if (!failed) return;
+  const failedSet = new Set(failed.map(normalise));
+  const keep = specs.filter((spec) => failedSet.has(normalise(spec)));
+  if (keep.length === 0 || keep.length === specs.length) return;
+  console.log(
+    `[ios] Spec-file retry: re-running only the failed spec(s): ${keep
+      .map((spec) => path.basename(spec))
+      .join(', ')}`,
+  );
+  specs.splice(0, specs.length, ...keep);
+}
 
 export const config: WebdriverIO.Config = {
   ...sharedConfig,
@@ -25,12 +82,37 @@ export const config: WebdriverIO.Config = {
    * means the previous worker failed — possibly because the simulator itself
    * broke (its system UI died and WebDriverAgent cannot start on it). A new
    * session on that device hangs for the whole 10 min connection window, so
-   * the retry starts on a freshly rebooted simulator instead.
+   * the retry starts on a freshly rebooted simulator instead, and runs only
+   * the spec files that failed.
    */
-  onWorkerStart: (_cid, _caps, specs) => {
-    const key = specs.join('|');
+  onWorkerStart: (cid, _caps, specs) => {
+    const isRetry = startedRunners.has(cid);
+    startedRunners.add(cid);
+    if (!isRetry) {
+      // First worker of this runner: forget outcomes from an earlier local run.
+      if (startedRunners.size === 1) rmSync(OUTCOMES_FILE, { force: true });
+      return;
+    }
+    narrowRetryToFailedSpecs(specs);
     const udid = controllableSimulatorUdid();
-    if (startedSpecGroups.has(key) && udid) rebootSimulator(udid);
-    startedSpecGroups.add(key);
+    if (udid) rebootSimulator(udid);
+  },
+
+  /** Records each attempt's outcome for narrowRetryToFailedSpecs, then runs the shared hook. */
+  afterTest: async (test, context, result) => {
+    try {
+      mkdirSync(path.dirname(OUTCOMES_FILE), { recursive: true });
+      const title = `${test.parent} — ${test.title}`.replace(/[\t\n]/g, ' ');
+      appendFileSync(
+        OUTCOMES_FILE,
+        `${result.passed ? 'pass' : 'fail'}\t${test.file}\t${title}\n`,
+        'utf8',
+      );
+    } catch {
+      // Bookkeeping only: without it a retry simply re-runs every spec.
+    }
+    const shared = sharedConfig.afterTest;
+    if (typeof shared === 'function') await shared(test, context, result);
+    else if (Array.isArray(shared)) for (const hook of shared) await hook(test, context, result);
   },
 };
