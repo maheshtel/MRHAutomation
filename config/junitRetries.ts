@@ -60,11 +60,15 @@ function countsOf(testcases: string[]): Counts {
   };
 }
 
-/** Remove the given tests from one JUnit document; null when nothing is left. */
-function withoutTests(xml: string, drop: Set<string>): string | null {
+/**
+ * Remove testcases from one JUnit document, by their position in it (document
+ * order, counted from 0); null when nothing is left.
+ */
+function withoutTests(xml: string, drop: Set<number>): string | null {
   const total: Counts = { tests: 0, failures: 0, errors: 0, skipped: 0 };
+  let index = 0;
   const out = xml.replace(TESTSUITE, (suite) => {
-    const kept = suite.replace(TESTCASE, (testcase) => (drop.has(testKey(testcase)) ? '' : testcase));
+    const kept = suite.replace(TESTCASE, (testcase) => (drop.has(index++) ? '' : testcase));
     const counts = countsOf(kept.match(TESTCASE) ?? []);
     if (counts.tests === 0) return '';
     for (const key of Object.keys(total) as (keyof Counts)[]) total[key] += counts[key];
@@ -174,9 +178,15 @@ export function annotateKnownIssues(
 }
 
 /**
- * Launcher side, after the run: for a test reported by more than one worker
- * file, keep only the newest report. Never throws: on any problem the files
- * are left as they are.
+ * Launcher side, after the run: every test counts ONCE, with its final
+ * outcome. Drops
+ *  - a test's earlier attempts within one file: a Mocha retry (TEST_RETRIES)
+ *    makes the WebdriverIO JUnit reporter write the failed attempt as its own
+ *    testcase marked <skipped/> ("Retry"), then the retry as another. iOS CI
+ *    2026-12-02: 7 of 7 passed (Quantity on its retry), yet the file held 8
+ *    testcases and Azure DevOps showed 87.5% passed. Android: the same.
+ *  - a test reported again by a NEWER worker file (spec-file retry).
+ * Never throws: on any problem the files are left as they are.
  */
 export function keepLatestJUnitResults(dir: string, log: (message: string) => void): void {
   try {
@@ -189,12 +199,30 @@ export function keepLatestJUnitResults(dir: string, log: (message: string) => vo
       const file = path.join(dir, name);
       const xml = readFileSync(file, 'utf8');
       const tests = (xml.match(TESTCASE) ?? []).map(testKey);
-      const drop = new Set(tests.filter((key) => reported.has(key)));
+      const lastIndex = new Map<string, number>();
+      tests.forEach((key, index) => lastIndex.set(key, index));
+      const drop = new Set<number>();
+      let superseded = 0;
+      let earlierAttempts = 0;
+      tests.forEach((key, index) => {
+        if (reported.has(key)) {
+          drop.add(index);
+          superseded += 1;
+        } else if (lastIndex.get(key) !== index) {
+          drop.add(index);
+          earlierAttempts += 1;
+        }
+      });
       if (drop.size > 0) {
         const updated = withoutTests(xml, drop);
         if (updated === null) rmSync(file);
         else writeFileSync(file, updated, 'utf8');
-        log(`JUnit: ${name}: dropped ${drop.size} result(s) superseded by a spec-file retry`);
+        if (earlierAttempts > 0) {
+          log(`JUnit: ${name}: dropped ${earlierAttempts} earlier attempt(s) of retried tests (each test counts once, final outcome)`);
+        }
+        if (superseded > 0) {
+          log(`JUnit: ${name}: dropped ${superseded} result(s) superseded by a spec-file retry`);
+        }
       }
       for (const key of tests) reported.add(key);
     }
