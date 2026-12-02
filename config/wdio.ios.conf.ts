@@ -16,6 +16,7 @@ import {
   junitFileName,
   junitTotals,
   keepLatestJUnitResults,
+  publishRunSummary,
   totalsLine,
 } from './junitRetries';
 import { sharedConfig } from './wdio.shared.conf';
@@ -103,8 +104,18 @@ export const config: WebdriverIO.Config = {
     keepLatestJUnitResults(env.paths.junit, say);
     annotateKnownIssues(env.paths.junit, KNOWN_ISSUES_FILE, say);
     try {
-      const summary = totalsLine('iOS', junitTotals(env.paths.junit));
+      const totals = junitTotals(env.paths.junit);
+      const summary = totalsLine('iOS', totals);
       say(`Test totals: ${summary}`);
+      publishRunSummary(
+        {
+          platform: 'iOS',
+          device: `${env.ios.deviceName} ${env.ios.deviceType}${env.ios.platformVersion ? `, iOS ${env.ios.platformVersion}` : ''}`,
+          junitDir: env.paths.junit,
+          outcomesFile: OUTCOMES_FILE,
+        },
+        say,
+      );
       // Azure DevOps: tag the run, so the counts show next to the run's name
       // and in the pipeline's run list (the stage card cannot show them).
       if (process.env.TF_BUILD) console.log(`##vso[build.addbuildtag]${summary}`);

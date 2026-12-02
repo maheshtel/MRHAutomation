@@ -119,6 +119,181 @@ export function totalsLine(platform: string, t: TestTotals): string {
   return `${platform} - ${parts.join(', ')}`;
 }
 
+const unescapeXml = (value: string) =>
+  value
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(Number(dec)))
+    .replace(/&amp;/g, '&');
+
+/** "1 min 53 s", "58 s". */
+function duration(seconds: number): string {
+  const s = Math.round(seconds);
+  return s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`;
+}
+
+/** "Feature: Shop navigation @smoke" → { name: "Shop navigation", type: "Smoke" }. */
+function featureParts(feature: string): { name: string; type: string } {
+  const tags = feature.match(/@[\w-]+/g) ?? [];
+  const name = feature.replace(/@[\w-]+/g, '').replace(/^\s*Feature:?\s*/i, '').trim();
+  const type = tags.map((tag) => tag.slice(1, 2).toUpperCase() + tag.slice(2)).join(', ');
+  return { name, type };
+}
+
+/** Safe inside a Markdown table cell. */
+const cell = (text: string) => text.replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
+
+export interface RunSummaryOptions {
+  /** "iOS" or "Android": the section's name and the artifact names' prefix. */
+  platform: string;
+  /** Shown under the headline, e.g. "iPhone 16 simulator". */
+  device: string;
+  junitDir: string;
+  /** logs/.test-outcomes.tsv: readable titles and how many attempts each test took. */
+  outcomesFile: string;
+}
+
+/**
+ * Azure DevOps only: add a "<platform> test results" section to the run's
+ * Summary page, written for readers outside the team (customer, management):
+ * a headline, the pass rate, one row per test with a plain result, and notes
+ * for anything that was not a clean pass. The stage card's own test figure is
+ * Azure's and cannot be set (2026-12-02: all 7 passed, yet the card showed no
+ * figure); this section is ours. Built from the final JUnit results (call
+ * after keepLatestJUnitResults and annotateKnownIssues), so it agrees with
+ * the Tests tab and the run tag. Writes `<reports>/test-summary-<platform>.md`.
+ * Never throws.
+ */
+export function publishRunSummary(options: RunSummaryOptions, log: (message: string) => void): void {
+  if (!process.env.TF_BUILD) return;
+  try {
+    const { platform, device, junitDir, outcomesFile } = options;
+
+    // Readable titles and attempt counts, keyed like the JUnit testcase name.
+    const attempts = new Map<string, { feature: string; scenario: string; count: number }>();
+    let outcomeLines: string[] = [];
+    try {
+      outcomeLines = readFileSync(outcomesFile, 'utf8').split('\n').filter(Boolean);
+    } catch {
+      // No outcomes file: fall back to the JUnit names, attempts unknown.
+    }
+    for (const line of outcomeLines) {
+      const title = line.split('\t')[2] ?? '';
+      const at = title.indexOf(' — ');
+      if (at < 0) continue;
+      const scenario = title.slice(at + 3).trim();
+      const key = junitTestName(scenario);
+      const seen = attempts.get(key);
+      if (seen) seen.count += 1;
+      else attempts.set(key, { feature: title.slice(0, at).trim(), scenario, count: 1 });
+    }
+
+    const rows: string[] = [];
+    const notes: string[] = [];
+    let total = 0;
+    let passed = 0;
+    let failed = 0;
+    let knownIssues = 0;
+    let notRun = 0;
+    let seconds = 0;
+    const files = readdirSync(junitDir).filter((name) => /^results-.*\.xml$/.test(name)).sort();
+    for (const name of files) {
+      const xml = readFileSync(path.join(junitDir, name), 'utf8');
+      for (const suite of xml.match(TESTSUITE) ?? []) {
+        const suiteName = unescapeXml(
+          /<property name="suiteName" value="([^"]*)"/.exec(suite)?.[1] ?? attr(suite, 'name'),
+        );
+        for (const testcase of suite.match(TESTCASE) ?? []) {
+          total += 1;
+          const junitName = unescapeXml(attr(testcase, 'name'));
+          const known = attempts.get(junitName);
+          const { name: area, type } = featureParts(known?.feature ?? suiteName);
+          const scenario = (known?.scenario ?? junitName).replace(/^\s*Scenario:?\s*/i, '');
+          const time = Number(attr(testcase, 'time')) || 0;
+          seconds += time;
+          const retried = (known?.count ?? 1) > 1;
+          let result: string;
+          if (/<(failure|error)\b/.test(testcase)) {
+            failed += 1;
+            result = '❌ Failed';
+            const message = unescapeXml(
+              /<(?:failure|error)\b[^>]*\smessage="([^"]*)"/.exec(testcase)?.[1] ?? '',
+            );
+            const reason = cell(message.split('\n')[0] ?? '').slice(0, 300);
+            notes.push(`- ❌ **${cell(area)}**: ${reason || 'see the Tests tab for the error.'}`);
+          } else if (/<skipped\s+message="Known issue/.test(testcase)) {
+            knownIssues += 1;
+            result = '⚠️ Known issue';
+            const reason = unescapeXml(/<skipped\s+message="([^"]*)"/.exec(testcase)?.[1] ?? '');
+            notes.push(`- ⚠️ **${cell(area)}**: ${cell(reason)}`);
+          } else if (/<skipped\b/.test(testcase)) {
+            notRun += 1;
+            result = '⏭️ Not run';
+          } else {
+            passed += 1;
+            result = retried ? '✅ Passed (on retry)' : '✅ Passed';
+            if (retried) {
+              notes.push(
+                `- ✅ **${cell(area)}**: passed on its automatic retry (the first attempt hit a temporary problem).`,
+              );
+            }
+          }
+          rows.push(
+            `| ${rows.length + 1} | ${cell(area)} | ${cell(scenario)} | ${cell(type)} | ${result} | ${duration(time)} |`,
+          );
+        }
+      }
+    }
+
+    const rate = total > 0 ? Math.floor((passed / total) * 1000) / 10 : 0;
+    const headline =
+      total === 0
+        ? '## ⚠️ No test results were produced'
+        : failed > 0
+          ? `## ❌ ${failed} of ${total} tests failed`
+          : passed === total
+            ? `## ✅ All ${total} tests passed`
+            : `## ✅ No failures: ${passed} of ${total} tests passed`;
+    const counts = [
+      `**${passed} passed**`,
+      `${failed} failed`,
+      ...(knownIssues > 0 ? [`${knownIssues} known issue${knownIssues === 1 ? '' : 's'}`] : []),
+      ...(notRun > 0 ? [`${notRun} not run`] : []),
+    ].join(' · ');
+    const when = new Intl.DateTimeFormat('en-GB', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: 'UTC',
+    }).format(new Date());
+    const artifact = `${platform.toLowerCase()}-reports-attempt${process.env.SYSTEM_JOBATTEMPT ?? '1'}`;
+
+    const markdown = [
+      headline,
+      '',
+      `**Pass rate: ${rate}%** · ${counts}`,
+      '',
+      `${platform} · ${cell(device)} · ${when} UTC · test time ${duration(seconds)}`,
+      '',
+      '| # | Area | What was checked | Type | Result | Time |',
+      '|:-:|---|---|---|---|--:|',
+      ...rows,
+      '',
+      ...(notes.length > 0 ? ['**Notes**', '', ...notes, ''] : []),
+      `Each test is counted once, with its final result. Step-by-step details with screenshots: download the **${artifact}** artifact and open \`allure-report/index.html\`.`,
+      '',
+    ].join('\n');
+
+    const file = path.join(path.dirname(junitDir), `test-summary-${platform.toLowerCase()}.md`);
+    writeFileSync(file, markdown, 'utf8');
+    console.log(`##vso[task.addattachment type=Distributedtask.Core.Summary;name=${platform} test results;]${file}`);
+  } catch (error) {
+    log(`Could not add the test results to the run summary (${(error as Error).message})`);
+  }
+}
+
 /** The JUnit reporter's testcase name: the title split on non-alphanumerics, re-joined by spaces. */
 const junitTestName = (title: string) =>
   title

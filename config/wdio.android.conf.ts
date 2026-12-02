@@ -14,6 +14,7 @@ import {
   junitFileName,
   junitTotals,
   keepLatestJUnitResults,
+  publishRunSummary,
   totalsLine,
 } from './junitRetries';
 import {
@@ -78,6 +79,15 @@ export const config: WebdriverIO.Config = {
       failed = totals.failed;
       const summary = totalsLine('Android', totals);
       say(`Test totals: ${summary}`);
+      publishRunSummary(
+        {
+          platform: 'Android',
+          device: `${env.android.avd ?? env.android.deviceName}${/emulator/i.test(env.android.avd ?? env.android.deviceName) ? '' : ` ${env.android.deviceType}`}${env.android.platformVersion ? `, Android ${env.android.platformVersion}` : ''}`,
+          junitDir: env.paths.junit,
+          outcomesFile: outcomesFile(env.paths.logs),
+        },
+        say,
+      );
       // Shows next to the run's name and in the pipeline's run list.
       if (process.env.TF_BUILD) console.log(`##vso[build.addbuildtag]${summary}`);
     } catch (error) {
